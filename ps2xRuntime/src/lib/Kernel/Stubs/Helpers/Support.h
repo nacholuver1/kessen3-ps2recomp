@@ -335,7 +335,7 @@ namespace
     // 16 sectors before that. Measured on Kessen III's image (the directory record of MOVIE.BIN, whose data starts with
     // its own header and ends on an MPEG end code at LSN = record + volume size - 16); other discs are unverified.
     bool findIsoFile(const std::filesystem::path &image, const std::string &ps2Path,
-                     uint32_t &lsnOut, uint32_t &sizeOut, bool layer1 = false)
+                     uint32_t &lsnOut, uint32_t &sizeOut, bool layer1 = false, bool *noLayer1Volume = nullptr)
     {
         std::ifstream f(image, std::ios::binary);
         if (!f.is_open())
@@ -364,9 +364,23 @@ namespace
         if (layer1)
         {
             const uint32_t layer0Sectors = le32(pvd + 80);
-            if (layer0Sectors < 32u || !readAt(static_cast<uint64_t>(layer0Sectors) * kCdSectorSize, pvd, sizeof(pvd)) ||
-                pvd[0] != 1 || std::memcmp(pvd + 1, "CD001", 5) != 0)
+            std::error_code sizeEc1;
+            const uint64_t imageBytes1 = static_cast<uint64_t>(std::filesystem::file_size(image, sizeEc1));
+            const uint64_t pvd1Offset = static_cast<uint64_t>(layer0Sectors) * kCdSectorSize;
+            if (sizeEc1)
+                return false;
+            const bool pastEnd = pvd1Offset + kCdSectorSize > imageBytes1; // nothing after layer 0: a single-layer image
+            bool noSecondVolume = layer0Sectors < 32u || pastEnd;
+            if (!noSecondVolume)
             {
+                if (!readAt(pvd1Offset, pvd, sizeof(pvd)))
+                    return false; // a read error on a present second volume stays a failure
+                noSecondVolume = pvd[0] != 1 || std::memcmp(pvd + 1, "CD001", 5) != 0;
+            }
+            if (noSecondVolume)
+            {
+                if (noLayer1Volume)
+                    *noLayer1Volume = true; // a single-layer image: the caller falls back to the ordinary search
                 return false;
             }
             lsnBias = layer0Sectors - 16u;
@@ -480,11 +494,13 @@ namespace
         }
 
         const std::filesystem::path image = getCdImagePath();
+        bool noLayer1Volume = false;
         if (!image.empty())
         {
             uint32_t lsn = 0;
             uint32_t size = 0;
-            if (findIsoFile(image, ps2Path, lsn, size, layer1))
+            noLayer1Volume = false;
+            if (findIsoFile(image, ps2Path, lsn, size, layer1, &noLayer1Volume))
             {
                 CdFileEntry entry;
                 entry.hostPath = image;
@@ -499,6 +515,8 @@ namespace
             }
         }
 
+        if (layer1 && noLayer1Volume)
+            return registerCdFile(ps2Path, entryOut, false); // single-layer image: an ordinary search (and its cache) serves the request
         if (layer1 && !image.empty())
         {
             // A disc image has its own layer-1 volume: a miss there is a real miss (a layer-0 file of the same name is another file).
