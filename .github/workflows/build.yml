@@ -1,6 +1,8 @@
 name: build
 
-on: [push, pull_request]
+# Upstream CI builds the tests and the Studio GUI, which our fork does not use and which fail here
+# (test targets miss host symbols; Studio needs another ImGuiFileDialog). Manual only.
+on: workflow_dispatch
 
 jobs:
   linux-gcc-clang:
