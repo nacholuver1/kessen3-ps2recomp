@@ -1239,7 +1239,20 @@ namespace ps2_stubs
             }
         }
 
-        std::vector<MpegRegisteredCallback> matchingStreamCallbacks(uint32_t mpegAddr, uint32_t streamType)
+        // An audio packet (types 2/3) of a PS2 ADPCM private stream (sub-header ff a0+n 00 0T) goes only to callbacks whose
+        // registered channel equals byte 3 (T), as libmpeg does with the channel given to sceMpegAddStrCallback (Kessen III's
+        // second movie carries two interleaved audio tracks and registers channel 1). PS2X_MPEG_AUDIO_FILTER=off disables it.
+        bool mpegAudioFilterOn()
+        {
+            static const bool on = []()
+            {
+                const char *v = std::getenv("PS2X_MPEG_AUDIO_FILTER");
+                return !(v && v[0] == 'o' && v[1] == 'f'); // "off" restores the old deliver-everything behaviour
+            }();
+            return on;
+        }
+
+        std::vector<MpegRegisteredCallback> matchingStreamCallbacks(uint32_t mpegAddr, uint32_t streamType, int packetChannel = -1)
         {
             std::vector<MpegRegisteredCallback> out;
             auto it = g_mpeg_stub_state.callbacksByMpeg.find(mpegAddr);
@@ -1252,6 +1265,20 @@ namespace ps2_stubs
             {
                 if (callback.stream && callback.type == streamType)
                 {
+                    if (packetChannel >= 0 && mpegAudioFilterOn() && callback.streamId != static_cast<uint32_t>(packetChannel))
+                    {
+                        static uint32_t s_dropLines = 0u;
+                        static uint64_t s_dropped = 0u; // callback matches rejected (a packet can be rejected by several callbacks)
+                        ++s_dropped;
+                        static const bool s_logOn = std::getenv("PS2X_MPEG_AUDIO_LOG") != nullptr;
+                        if (s_dropLines < 40u && s_logOn)
+                        {
+                            ++s_dropLines;
+                            std::cerr << "[mpeg:audiofilter] dropped type=" << streamType << " cbChannel=" << callback.streamId
+                                      << " packetChannel=" << packetChannel << " rejected_matches=" << s_dropped << std::endl;
+                        }
+                        continue;
+                    }
                     out.push_back(callback);
                 }
             }
@@ -1264,7 +1291,8 @@ namespace ps2_stubs
                                       uint32_t len,
                                       std::vector<MpegStreamCallbackEvent> &callbackEvents,
                                       int64_t pts90k = -1,
-                                      int64_t dts90k = -1)
+                                      int64_t dts90k = -1,
+                                      int packetChannel = -1)
         {
             MpegStreamCallbackEvent event{};
             event.mpegAddr = mpegAddr;
@@ -1273,7 +1301,7 @@ namespace ps2_stubs
             event.len = len;
             event.pts = pts90k >= 0 ? static_cast<uint64_t>(pts90k) : 0xFFFFFFFFFFFFFFFFull;
             event.dts = dts90k >= 0 ? static_cast<uint64_t>(dts90k) : 0xFFFFFFFFFFFFFFFFull;
-            event.callbacks = matchingStreamCallbacks(mpegAddr, streamType);
+            event.callbacks = matchingStreamCallbacks(mpegAddr, streamType, packetChannel);
             if (!event.callbacks.empty())
             {
                 callbackEvents.push_back(std::move(event));
@@ -1512,6 +1540,22 @@ namespace ps2_stubs
                     }
                     if (payloadStart < packetEnd && payloadStart < playback.pssGuestAddrs.size())
                     {
+                        const int audioChannel = (streamId == kMpegPrivateStream1 && payloadStart + 4u <= packetEnd &&
+                                                  buffer[payloadStart] == 0xFFu && (buffer[payloadStart + 1u] & 0xF0u) == 0xA0u &&
+                                                  buffer[payloadStart + 2u] == 0u && (buffer[payloadStart + 3u] & 0xF0u) == 0u)
+                                                     ? static_cast<int>(buffer[payloadStart + 3u])
+                                                     : -1;
+                        if (std::getenv("PS2X_MPEG_AUDIO_LOG"))
+                        {
+                            static uint32_t s_hdrLines = 0u;
+                            if (s_hdrLines++ < 60u)
+                            {
+                                std::cerr << "[mpeg:audiopkt] subhdr=";
+                                for (size_t b = 0; b < 4u && payloadStart + b < packetEnd; ++b)
+                                    std::cerr << std::hex << static_cast<uint32_t>(buffer[payloadStart + b]) << " ";
+                                std::cerr << std::dec << "len=" << (packetEnd - payloadStart) << " channel=" << audioChannel << std::endl;
+                            }
+                        }
                         std::vector<MpegStreamCallbackEvent> packetEvents;
                         queueStreamCallbackEvent(
                             mpegAddr,
@@ -1520,7 +1564,8 @@ namespace ps2_stubs
                             static_cast<uint32_t>(packetEnd - payloadStart),
                             packetEvents,
                             pes.pts90k,
-                            pes.dts90k);
+                            pes.dts90k,
+                            audioChannel);
                         queueStreamCallbackEvent(
                             mpegAddr,
                             kMpegStrADPCM,
@@ -1528,7 +1573,8 @@ namespace ps2_stubs
                             static_cast<uint32_t>(packetEnd - payloadStart),
                             packetEvents,
                             pes.pts90k,
-                            pes.dts90k);
+                            pes.dts90k,
+                            audioChannel);
                         if (holdPacket(false, pes, packetEnd, packetEvents))
                         {
                             return;
@@ -2152,6 +2198,9 @@ namespace ps2_stubs
         std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
         g_mpeg_stub_state.initialized = true;
         (void)getPlaybackState(mpegAddr);
+        if (std::getenv("PS2X_MPEG_AUDIO_LOG"))
+            std::cerr << "[mpeg:addstr] mpeg=0x" << std::hex << mpegAddr << " type=" << std::dec << streamType << " channel=" << static_cast<int32_t>(streamId)
+                      << " func=0x" << std::hex << callbackFunc << std::dec << std::endl;
         const uint32_t handle = g_mpeg_stub_state.nextCallbackHandle++;
         g_mpeg_stub_state.callbacksByMpeg[mpegAddr].push_back(
             MpegRegisteredCallback{streamType, streamId, callbackFunc, callbackData, handle, true});

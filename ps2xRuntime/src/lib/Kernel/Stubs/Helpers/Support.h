@@ -329,8 +329,13 @@ namespace
     // extent (LSN and size), so sceCdSearchFile returns the LSNs the game expects, and file
     // reads and raw sector reads of the same disc agree. Pseudo LBNs (kCdPseudoLbnStart) can
     // overlap real sectors on large DVD images.
+    //
+    // layer1 = true looks the file up in a dual-layer disc's second layer, which carries its own ISO 9660 volume:
+    // its PVD sits at the sector where layer 0 ends (layer 0's volume space size), and its LBAs are relative to
+    // 16 sectors before that. Measured on Kessen III's image (the directory record of MOVIE.BIN, whose data starts with
+    // its own header and ends on an MPEG end code at LSN = record + volume size - 16); other discs are unverified.
     bool findIsoFile(const std::filesystem::path &image, const std::string &ps2Path,
-                     uint32_t &lsnOut, uint32_t &sizeOut)
+                     uint32_t &lsnOut, uint32_t &sizeOut, bool layer1 = false)
     {
         std::ifstream f(image, std::ios::binary);
         if (!f.is_open())
@@ -354,6 +359,17 @@ namespace
         if (!readAt(16ull * kCdSectorSize, pvd, sizeof(pvd)) || pvd[0] != 1 || std::memcmp(pvd + 1, "CD001", 5) != 0)
         {
             return false;
+        }
+        uint32_t lsnBias = 0; // added to every LBA read from the volume (layer 1 only)
+        if (layer1)
+        {
+            const uint32_t layer0Sectors = le32(pvd + 80);
+            if (layer0Sectors < 32u || !readAt(static_cast<uint64_t>(layer0Sectors) * kCdSectorSize, pvd, sizeof(pvd)) ||
+                pvd[0] != 1 || std::memcmp(pvd + 1, "CD001", 5) != 0)
+            {
+                return false;
+            }
+            lsnBias = layer0Sectors - 16u;
         }
         uint32_t dirLsn = le32(pvd + 156 + 2);
         uint32_t dirSize = le32(pvd + 156 + 10);
@@ -390,7 +406,7 @@ namespace
                 return false;
             }
             dir.resize(dirSize);
-            if (!readAt(static_cast<uint64_t>(dirLsn) * kCdSectorSize, dir.data(), dir.size()))
+            if (!readAt((static_cast<uint64_t>(dirLsn) + lsnBias) * kCdSectorSize, dir.data(), dir.size()))
             {
                 return false;
             }
@@ -436,18 +452,19 @@ namespace
         // The extent must lie inside the image.
         std::error_code sizeEc;
         const uint64_t imageBytes = static_cast<uint64_t>(std::filesystem::file_size(image, sizeEc));
-        if (sizeEc || static_cast<uint64_t>(dirLsn) * kCdSectorSize + dirSize > imageBytes)
+        if (sizeEc || (static_cast<uint64_t>(dirLsn) + lsnBias) * kCdSectorSize + dirSize > imageBytes)
         {
             return false;
         }
-        lsnOut = dirLsn;
+        lsnOut = dirLsn + lsnBias;
         sizeOut = dirSize;
         return true;
     }
 
-    bool registerCdFile(const std::string &ps2Path, CdFileEntry &entryOut)
+    bool registerCdFile(const std::string &ps2Path, CdFileEntry &entryOut, bool layer1 = false)
     {
-        const std::string key = cdPathKey(ps2Path);
+        // A layer-1 file is a different file from a layer-0 one of the same name: separate registry key.
+        const std::string key = layer1 ? cdPathKey(ps2Path) + "|layer1" : cdPathKey(ps2Path);
         if (key.empty())
         {
             g_lastCdError = -1;
@@ -467,7 +484,7 @@ namespace
         {
             uint32_t lsn = 0;
             uint32_t size = 0;
-            if (findIsoFile(image, ps2Path, lsn, size))
+            if (findIsoFile(image, ps2Path, lsn, size, layer1))
             {
                 CdFileEntry entry;
                 entry.hostPath = image;
@@ -482,6 +499,12 @@ namespace
             }
         }
 
+        if (layer1 && !image.empty())
+        {
+            // A disc image has its own layer-1 volume: a miss there is a real miss (a layer-0 file of the same name is another file).
+            g_lastCdError = -1;
+            return false;
+        }
         const std::filesystem::path root = getCdRootPath();
         std::filesystem::path path = cdHostPath(ps2Path);
         std::error_code ec;

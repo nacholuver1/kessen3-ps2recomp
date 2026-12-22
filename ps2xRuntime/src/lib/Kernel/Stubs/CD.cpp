@@ -680,7 +680,7 @@ namespace ps2_stubs
         setReturnS32(ctx, ok ? 1 : 0);
     }
 
-    void sceCdSearchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    static void sceCdSearchFileImpl(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, bool layer1)
     {
         uint32_t fileAddr = getRegU32(ctx, 4);
         uint32_t pathAddr = getRegU32(ctx, 5);
@@ -738,7 +738,7 @@ namespace ps2_stubs
         }
 
         CdFileEntry entry;
-        bool found = registerCdFile(path, entry);
+        bool found = registerCdFile(path, entry, layer1);
         CdFileEntry resolvedEntry = entry;
         std::string resolvedPath;
 
@@ -789,11 +789,17 @@ namespace ps2_stubs
         setReturnS32(ctx, 1);
     }
 
+    void sceCdSearchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        sceCdSearchFileImpl(rdram, ctx, runtime, false);
+    }
+
     void sceCdLayerSearchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        // Host files have no disc layers, so the layer argument in $a2 is irrelevant.
+        // Layer 0 (and single-layer discs, and host folders): the plain search. Layer 1 of a dual-layer disc image is
+        // its own ISO 9660 volume (Kessen III keeps MOVIE.BIN there, run 5, 2026-12-21): look it up in the image.
         // Left to the guest libcdvd, this binds CDVDFSV's RPC, which no BIOS-free IOP registers.
-        sceCdSearchFile(rdram, ctx, runtime);
+        sceCdSearchFileImpl(rdram, ctx, runtime, getRegU32(ctx, 6) == 1u);
     }
 
     void sceCdSeek(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
