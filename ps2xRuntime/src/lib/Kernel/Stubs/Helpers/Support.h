@@ -2,6 +2,10 @@
 #include <cctype>
 
 #include "ps2x/iop/iop_host_disc.h"
+#include <chrono>
+#include <cstdlib>
+
+void ps2xCdReadNote(uint64_t ns) noexcept; // Stubs/CD.cpp: disc read timing (diagnostics)
 
 namespace
 {
@@ -602,6 +606,24 @@ namespace
         {
             g_lastCdError = 0;
             return true;
+        }
+
+        static const bool timed = std::getenv("PS2X_PERF_LOG") != nullptr;
+        struct ReadTimer
+        {
+            std::chrono::steady_clock::time_point start{};
+            ~ReadTimer()
+            {
+                if (start != std::chrono::steady_clock::time_point{})
+                {
+                    ps2xCdReadNote(static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()));
+                }
+            }
+        } readTimer;
+        if (timed)
+        {
+            readTimer.start = std::chrono::steady_clock::now();
         }
 
         std::memset(dst, 0, byteCount);

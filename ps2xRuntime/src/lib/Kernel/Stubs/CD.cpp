@@ -23,6 +23,29 @@ void ps2xCdPerfCounters(uint64_t out[5]) noexcept
         out[i] = g_cdPerf[i].load(std::memory_order_relaxed);
 }
 
+// Disc read timing for the app's perf line: reads, total ns, longest ns since the last query.
+namespace
+{
+    std::atomic<uint64_t> g_cdReads{0}, g_cdReadNs{0}, g_cdReadMaxNs{0};
+}
+
+void ps2xCdReadNote(uint64_t ns) noexcept
+{
+    g_cdReads.fetch_add(1, std::memory_order_relaxed);
+    g_cdReadNs.fetch_add(ns, std::memory_order_relaxed);
+    uint64_t prev = g_cdReadMaxNs.load(std::memory_order_relaxed);
+    while (ns > prev && !g_cdReadMaxNs.compare_exchange_weak(prev, ns, std::memory_order_relaxed))
+    {
+    }
+}
+
+void ps2xCdHostReadCounters(uint64_t out[3]) noexcept
+{
+    out[0] = g_cdReads.load(std::memory_order_relaxed);
+    out[1] = g_cdReadNs.load(std::memory_order_relaxed);
+    out[2] = g_cdReadMaxNs.exchange(0, std::memory_order_relaxed);
+}
+
 namespace ps2_stubs
 {
     namespace
