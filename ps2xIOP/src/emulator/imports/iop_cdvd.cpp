@@ -309,6 +309,15 @@ namespace ps2x::iop::detail
                 cpu.gpr[2] = kCdvdStatusPause;
                 return true;
 
+            case 39: // sceCdBreak: abort the running command. Host reads complete at once, so there is nothing to abort.
+            {
+                // CDVDMAN returns 1 (established in the Kessen I port, whose Koei sound driver polls it for non-zero).
+                lastError = 1u; // SCECdErABRT, as after any break
+                signalCommandComplete();
+                cpu.gpr[2] = 1u;
+                return true;
+            }
+
             case 37: // sceCdCallback
             {
                 const uint32_t previous = callback.address;
