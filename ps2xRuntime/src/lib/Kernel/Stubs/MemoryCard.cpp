@@ -942,7 +942,13 @@ namespace ps2_stubs
 
                         const size_t entryCount =
                             std::min(entries.size(), maxEntries > 0 ? static_cast<size_t>(maxEntries) : 0u);
-                        if (entryCount == 0u || tableAddr == 0u)
+                        if (maxEntries < 0)
+                        {
+                            // Existence test (Kessen III: maxent=-1, no table): the game reads 0 as "no such
+                            // entry", so report the number of matches without writing a table.
+                            result = static_cast<int32_t>(entries.size());
+                        }
+                        else if (entryCount == 0u || tableAddr == 0u)
                         {
                             result = static_cast<int32_t>(entryCount);
                         }
