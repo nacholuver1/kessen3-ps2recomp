@@ -85,6 +85,8 @@ void ps2xIopPerfCounters(uint64_t out[4]) noexcept
 
 namespace ps2x::iop::detail
 {
+    extern std::atomic<uint64_t> g_dbgRingFlagSets, g_dbgRingFlagClears, g_dbgRingFlagWaits;
+
     namespace
     {
         const bool g_iopPerfLog = std::getenv("PS2X_PERF_LOG") != nullptr;
@@ -515,11 +517,49 @@ namespace ps2x::iop::detail
                     const char *v = std::getenv("PS2X_IOP_TRACE_LIB"); // only this import library
                     return std::string(v ? v : "");
                 }();
-                if (cpu.gpr[31] >= range.first && cpu.gpr[31] <= range.second && totalCycles >= from && traced < limit &&
+                // PS2X_IOP_TRACE_MS=a-b[,c-d]: IOP-millisecond windows (extra to _FROM); outside every window nothing is traced.
+                static const std::vector<std::pair<double, double>> windows = []()
+                {
+                    std::vector<std::pair<double, double>> w;
+                    if (const char *v = std::getenv("PS2X_IOP_TRACE_MS"))
+                    {
+                        const char *p = v;
+                        while (*p)
+                        {
+                            char *e1 = nullptr;
+                            const double a = std::strtod(p, &e1);
+                            if (!e1 || *e1 != '-')
+                                break;
+                            char *e2 = nullptr;
+                            const double b = std::strtod(e1 + 1, &e2);
+                            w.emplace_back(a, b);
+                            if (!e2 || *e2 != ',')
+                                break;
+                            p = e2 + 1;
+                        }
+                    }
+                    return w;
+                }();
+                bool inWindow = windows.empty();
+                if (!inWindow)
+                {
+                    const double ms = static_cast<double>(totalCycles) * 1000.0 / kIopClockHz;
+                    for (const auto &win : windows)
+                        inWindow = inWindow || (ms >= win.first && ms < win.second);
+                }
+                // PS2X_IOP_TRACE_SKIP_ORD=n: do not trace this import ordinal (polling spam such as libsd#6).
+                static const int skipOrd = []()
+                {
+                    const char *v = std::getenv("PS2X_IOP_TRACE_SKIP_ORD");
+                    return v ? std::atoi(v) : -1;
+                }();
+                if (skipOrd >= 0 && static_cast<int>(call.ordinal) == skipOrd)
+                    inWindow = false;
+                if (inWindow && cpu.gpr[31] >= range.first && cpu.gpr[31] <= range.second && totalCycles >= from && traced < limit &&
                     (onlyLib.empty() || iequals(call.library, onlyLib)))
                 {
                     ++traced;
-                    std::cerr << "[iop:import] " << call.library << "#" << call.ordinal << " ra=0x" << std::hex
+                    std::cerr << "[iop:import] ms=" << static_cast<double>(totalCycles) * 1000.0 / kIopClockHz << " " << call.library << "#" << call.ordinal << " ra=0x" << std::hex
                               << cpu.gpr[31] << " a0=0x" << cpu.gpr[4] << " a1=0x" << cpu.gpr[5] << " a2=0x"
                               << cpu.gpr[6] << " a3=0x" << cpu.gpr[7] << std::dec << " thread="
                               << (kernel.inThread() ? 1 : 0) << " cyc=" << totalCycles << std::endl;
@@ -1161,6 +1201,18 @@ namespace ps2x::iop::detail
                 runCycles(wakeCycle != 0u ? std::min(kSliceCycles, std::max<uint64_t>(wakeCycle - totalCycles, 1u)) : kSliceCycles);
                 if (wakeCycle == 0u && totalCycles >= nextNote)
                 {
+                    // PS2X_IOP_RING=<hex IOP address of the sound driver's ring struct>: used (+56), state (+68), flag-4 set/clear counts.
+                    static const uint32_t ringAddr = []()
+                    {
+                        const char *v = std::getenv("PS2X_IOP_RING");
+                        return v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 16)) : 0u;
+                    }();
+                    if (ringAddr != 0u)
+                        std::fprintf(stderr, "[iop:ring] iop_ms=%.1f used=0x%x state=%u sets=%llu clears=%llu servDma=%d servCb=%d pendCb=%zu\n",
+                                     static_cast<double>(totalCycles) * 1000.0 / kIopClockHz, memory.read32(ringAddr + 56u),
+                                     memory.read32(ringAddr + 68u),
+                                     static_cast<unsigned long long>(g_dbgRingFlagSets.load()), static_cast<unsigned long long>(g_dbgRingFlagClears.load()),
+                                     servicingDmaInterrupts ? 1 : 0, servicingGuestCallbacks ? 1 : 0, pendingGuestCallbacks.size());
                     report("still waiting");
                     nextNote += kIopClockHz / 4u;
                 }
@@ -1173,6 +1225,14 @@ namespace ps2x::iop::detail
                 {
                     std::cerr << "[iop:wait] state at give-up:" << kernel.describe() << std::endl;
                     std::cerr << "[iop:wait] timers at give-up: " << timrman.describe(totalCycles) << std::endl;
+                    // Diagnostic: PS2X_IOP_RAM_DUMP=<file> writes the 2 MB of IOP RAM at the first give-up (game data: local reading only).
+                    if (s_dumps.load(std::memory_order_relaxed) == 1u)
+                        if (const char *dumpPath = std::getenv("PS2X_IOP_RAM_DUMP"); dumpPath && *dumpPath)
+                            if (std::FILE *f = std::fopen(dumpPath, "wb"))
+                            {
+                                std::fwrite(memory.ram().data(), 1, IopMemory::RamSize, f);
+                                std::fclose(f);
+                            }
                 }
             }
             --s_depth;
@@ -1194,6 +1254,22 @@ namespace ps2x::iop::detail
             {
                 lastRpcSid = request.sid;
                 lastRpcFunction = request.function;
+                if (request.sid == 0x4b534e48u)
+                {
+                    static const uint32_t ringAddr2 = []()
+                    {
+                        const char *v = std::getenv("PS2X_IOP_RING");
+                        return v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 16)) : 0u;
+                    }();
+                    static std::atomic<uint32_t> s_ringLines{0u};
+                    if (ringAddr2 != 0u && s_ringLines.fetch_add(1u, std::memory_order_relaxed) < 600u)
+                        std::fprintf(stderr, "[iop:ringrpc] iop_ms=%.1f fn=%u used=0x%x state=%u sets=%llu clears=%llu phase=%u open=%u\n",
+                                     static_cast<double>(totalCycles) * 1000.0 / kIopClockHz, request.function,
+                                     memory.read32(ringAddr2 + 56u), memory.read32(ringAddr2 + 68u),
+                                     static_cast<unsigned long long>(g_dbgRingFlagSets.load()),
+                                     static_cast<unsigned long long>(g_dbgRingFlagClears.load()),
+                                     static_cast<unsigned>(memory.read8(ringAddr2 + 0x73u)), static_cast<unsigned>(memory.read8(ringAddr2 + 0x72u)));
+                }
                 const ExcuseWait excuse{*this, "rpc-prewait"};
                 while (mustWait() && totalCycles < giveUp)
                     runCycles(kSliceCycles);

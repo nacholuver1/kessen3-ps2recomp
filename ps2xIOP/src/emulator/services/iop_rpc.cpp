@@ -1,3 +1,6 @@
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include "iop_rpc.h"
 
 #include "../core/iop_cpu.h"
@@ -351,6 +354,23 @@ namespace ps2x::iop::detail
             }
         }
 
+        // Diagnostic: PS2X_IOP_RPCLOG=1 prints each RPC with its first payload words (first 4000 calls).
+        {
+            static const bool on = []()
+            {
+                const char *v = std::getenv("PS2X_IOP_RPCLOG");
+                return v && v[0] == '1';
+            }();
+            static std::atomic<uint32_t> s_lines{0u};
+            if (on && s_lines.fetch_add(1u, std::memory_order_relaxed) < 4000u)
+            {
+                std::fprintf(stderr, "[iop:rpc] sid=0x%x fn=%u mode=%u sendSize=0x%x recvSize=0x%x buf=0x%x words:", request.sid,
+                             request.function, request.mode, request.send.size, request.receive.size, server.buffer);
+                for (uint32_t i = 0; i < 8u && i * 4u < request.send.size && server.buffer != 0u; ++i)
+                    std::fprintf(stderr, " %08x", m_memory.read32(server.buffer + i * 4u));
+                std::fprintf(stderr, "\n");
+            }
+        }
         uint32_t returnPointer = executor.executeGuestFunction(server.function,
                                                                request.function,
                                                                server.buffer,

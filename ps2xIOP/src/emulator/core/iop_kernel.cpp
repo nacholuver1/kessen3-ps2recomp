@@ -1,3 +1,5 @@
+#include <atomic>
+#include <cstdlib>
 #include "iop_kernel.h"
 
 #include "iop_memory.h"
@@ -9,6 +11,10 @@
 
 namespace ps2x::iop::detail
 {
+    // Diagnostic counters (PS2X_IOP_RING): sets/clears of event flag 4 bit 0x100000 (Kessen III sound driver's ring-space flag).
+    std::atomic<uint64_t> g_dbgRingFlagSets{0}, g_dbgRingFlagClears{0}, g_dbgRingFlagWaits{0}; // Waits: unused, kept for the extern in iop_emulator.cpp
+    static const bool g_dbgRingOn = std::getenv("PS2X_IOP_RING") != nullptr;
+
     std::string iopRecentRpcText(); // services/iop_rpc.cpp (diagnostic)
 
     namespace
@@ -658,6 +664,8 @@ namespace ps2x::iop::detail
         const auto event = m_eventFlags.find(id);
         if (event == m_eventFlags.end())
             return false;
+        if (id == 4 && (bits & 0x100000u) != 0u)
+            if (g_dbgRingOn) g_dbgRingFlagSets.fetch_add(1, std::memory_order_relaxed);
         event->second.bits |= bits;
         wakeEventWaiters(event->second);
         return true;
@@ -737,6 +745,8 @@ namespace ps2x::iop::detail
                 return true;
             }
             // IOP ClearEventFlag applies a mask: callers pass ~bitsToClear.
+            if (event->second.id == 4 && (cpu.gpr[5] & 0x100000u) == 0u)
+                if (g_dbgRingOn) g_dbgRingFlagClears.fetch_add(1, std::memory_order_relaxed);
             event->second.bits &= cpu.gpr[5];
             setV0(0);
             return true;
