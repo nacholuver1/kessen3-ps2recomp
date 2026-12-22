@@ -2,6 +2,7 @@
 #include <cctype>
 
 #include "ps2x/iop/iop_host_disc.h"
+#include "../DiscReadAhead.h"
 #include <chrono>
 #include <cstdlib>
 
@@ -627,21 +628,12 @@ namespace
         }
 
         std::memset(dst, 0, byteCount);
-        std::ifstream file(path, std::ios::binary);
-        if (!file.is_open())
+        if (!ps2xDiscRead(path, offsetBytes, dst, byteCount))
         {
             g_lastCdError = -1;
             return false;
         }
 
-        file.seekg(static_cast<std::streamoff>(offsetBytes), std::ios::beg);
-        if (!file.good())
-        {
-            g_lastCdError = -1;
-            return false;
-        }
-
-        file.read(reinterpret_cast<char *>(dst), static_cast<std::streamsize>(byteCount));
         g_lastCdError = 0;
         return true;
     }
