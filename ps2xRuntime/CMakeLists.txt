@@ -267,6 +267,14 @@ elseif(WIN32)
     set(FFMPEG_LIB_DIR "${FFMPEG_SOURCE_DIR}/bin")
     set(FFMPEG_BIN_DIR "${FFMPEG_SOURCE_DIR}/bin")
 
+    # Kessen I port (stage B0): PS2X_FFMPEG_LOCAL_DIR = an already extracted copy of the same prebuilt package
+    # (include/ and bin/): nothing is downloaded and no ffmpeg_external target exists.
+    if(PS2X_FFMPEG_LOCAL_DIR)
+        set(FFMPEG_SOURCE_DIR "${PS2X_FFMPEG_LOCAL_DIR}")
+        set(FFMPEG_INCLUDE_DIR "${FFMPEG_SOURCE_DIR}/include")
+        set(FFMPEG_LIB_DIR "${FFMPEG_SOURCE_DIR}/bin")
+        set(FFMPEG_BIN_DIR "${FFMPEG_SOURCE_DIR}/bin")
+    else()
     ExternalProject_Add(ffmpeg_external
         URL "${FFMPEG_PREBUILT_URL}"
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
@@ -281,6 +289,7 @@ elseif(WIN32)
         "${FFMPEG_LIB_DIR}/swresample.lib"
         "${FFMPEG_LIB_DIR}/swscale.lib"
     )
+    endif()
 
     # Link against the import libraries shipped with the Windows DLLs.
     add_library(ffmpeg_avcodec STATIC IMPORTED GLOBAL)
@@ -288,35 +297,45 @@ elseif(WIN32)
         IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/avcodec.lib"
         INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
     )
-    add_dependencies(ffmpeg_avcodec ffmpeg_external)
+    if(TARGET ffmpeg_external)
+        add_dependencies(ffmpeg_avcodec ffmpeg_external)
+    endif()
 
     add_library(ffmpeg_avformat STATIC IMPORTED GLOBAL)
     set_target_properties(ffmpeg_avformat PROPERTIES
         IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/avformat.lib"
         INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
     )
-    add_dependencies(ffmpeg_avformat ffmpeg_external)
+    if(TARGET ffmpeg_external)
+        add_dependencies(ffmpeg_avformat ffmpeg_external)
+    endif()
 
     add_library(ffmpeg_avutil STATIC IMPORTED GLOBAL)
     set_target_properties(ffmpeg_avutil PROPERTIES
         IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/avutil.lib"
         INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
     )
-    add_dependencies(ffmpeg_avutil ffmpeg_external)
+    if(TARGET ffmpeg_external)
+        add_dependencies(ffmpeg_avutil ffmpeg_external)
+    endif()
 
     add_library(ffmpeg_swresample STATIC IMPORTED GLOBAL)
     set_target_properties(ffmpeg_swresample PROPERTIES
         IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/swresample.lib"
         INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
     )
-    add_dependencies(ffmpeg_swresample ffmpeg_external)
+    if(TARGET ffmpeg_external)
+        add_dependencies(ffmpeg_swresample ffmpeg_external)
+    endif()
 
     add_library(ffmpeg_swscale STATIC IMPORTED GLOBAL)
     set_target_properties(ffmpeg_swscale PROPERTIES
         IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/swscale.lib"
         INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
     )
-    add_dependencies(ffmpeg_swscale ffmpeg_external)
+    if(TARGET ffmpeg_external)
+        add_dependencies(ffmpeg_swscale ffmpeg_external)
+    endif()
 
     add_library(ffmpeg INTERFACE)
     target_link_libraries(ffmpeg INTERFACE
