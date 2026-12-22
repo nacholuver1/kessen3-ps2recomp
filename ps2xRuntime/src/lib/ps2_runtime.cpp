@@ -3032,10 +3032,13 @@ void PS2Runtime::run()
         const float screenHeight = static_cast<float>(GetScreenHeight());
         // Fit a box of the display aspect (or the frame's own) into the window, centred. A crop shows only the
         // middle part of the frame's height, at the same aspect for the box (a zoomed movie).
-        const float aspect = g_displayAspect.load(std::memory_order_relaxed);
+        // No aspect set (a host that never configured one): the PS2's own 4:3, not the frame's width, so that a transient
+        // narrow GS output (the boot-default DISPLAY gives 160x448) cannot shrink the picture box and the readback size.
+        const float setAspect = g_displayAspect.load(std::memory_order_relaxed);
+        const float aspect = setAspect > 0.0f ? setAspect : 4.0f / 3.0f;
         const float crop = g_displayCrop.load(std::memory_order_relaxed);
         const float visHeight = srcHeight * crop;
-        const float boxWidth = aspect > 0.0f ? visHeight * aspect : srcWidth;
+        const float boxWidth = visHeight * aspect;
         const float scale = std::min(screenWidth / boxWidth, screenHeight / visHeight);
         const float dstWidth = boxWidth * scale;
         const float dstHeight = visHeight * scale;
@@ -3046,6 +3049,20 @@ void PS2Runtime::run()
             dstWidth,
             dstHeight};
         DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+        {
+            // PS2X_PRESENT_GEOM_LOG=1: window/picture geometry once a second (diagnostic).
+            static const bool geomLog = std::getenv("PS2X_PRESENT_GEOM_LOG") != nullptr;
+            static float last[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+            const float cur[10] = {screenWidth, screenHeight, static_cast<float>(presentWidth), static_cast<float>(presentHeight), aspect, crop,
+                                   dstRect.x, dstRect.y, dstRect.width, dstRect.height};
+            if (geomLog && std::memcmp(cur, last, sizeof(cur)) != 0)
+            {
+                std::memcpy(last, cur, sizeof(cur));
+                std::fprintf(stderr, "[present:geom] screen=%.0fx%.0f render=%dx%d frame=%ux%u aspect=%.3f crop=%.3f dst=%.1f,%.1f %.1fx%.1f\n",
+                             screenWidth, screenHeight, GetRenderWidth(), GetRenderHeight(), presentWidth, presentHeight, aspect, crop,
+                             dstRect.x, dstRect.y, dstRect.width, dstRect.height);
+            }
+        }
         g_presentW = presentWidth;
         g_presentH = presentHeight;
         g_presentSrc[0] = srcRect.x; g_presentSrc[1] = srcRect.y; g_presentSrc[2] = srcRect.width; g_presentSrc[3] = srcRect.height;

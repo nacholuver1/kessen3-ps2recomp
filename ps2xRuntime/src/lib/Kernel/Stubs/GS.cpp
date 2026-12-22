@@ -1,6 +1,7 @@
 #include "Common.h"
 #include "GS.h"
 #include "ps2_log.h"
+#include <cstdio>
 #include <cstdlib>
 #include "runtime/gs/ps2_gs_common.h"
 #include "runtime/gs/ps2_gs_psmct16.h"
@@ -818,6 +819,23 @@ namespace ps2_stubs
             setReturnS32(ctx, -1);
             return;
         }
+        {
+            // PS2X_GS_DISP_LOG=1: the DISPLAY value the game puts (first 40 changes; diagnostic).
+            static const bool on = std::getenv("PS2X_GS_DISP_LOG") != nullptr;
+            static uint64_t last = ~0ull;
+            static uint32_t lines = 0u;
+            if (on && lines < 40u && env.display != last)
+            {
+                ++lines;
+                last = env.display;
+                const uint64_t d = env.display;
+                std::fprintf(stderr, "[gs:dispenv] PutDispEnv display=0x%016llx DX=%llu DY=%llu MAGH=%llu MAGV=%llu DW=%llu DH=%llu pmode=0x%llx smode2=0x%llx dispfb=0x%llx\n",
+                             static_cast<unsigned long long>(d), static_cast<unsigned long long>(d & 0xFFF), static_cast<unsigned long long>((d >> 12) & 0x7FF),
+                             static_cast<unsigned long long>((d >> 23) & 0xF), static_cast<unsigned long long>((d >> 27) & 0x3),
+                             static_cast<unsigned long long>((d >> 32) & 0xFFF), static_cast<unsigned long long>((d >> 44) & 0x7FF),
+                             static_cast<unsigned long long>(env.pmode), static_cast<unsigned long long>(env.smode2), static_cast<unsigned long long>(env.dispfb));
+            }
+        }
         applyGsDispEnv(runtime, env);
         setReturnS32(ctx, 0);
     }
@@ -1061,6 +1079,10 @@ namespace ps2_stubs
             return;
         }
         libgraphDefDispEnv(env, psm, w, h, dx, dy);
+        if (std::getenv("PS2X_GS_DISP_LOG"))
+            std::fprintf(stderr, "[gs:dispenv] SetDefDispEnv psm=%u w=%d h=%d dx=%d dy=%d omode=%u interlace=%u ffmode=%u display=0x%016llx\n", psm, w, h, dx, dy,
+                         static_cast<unsigned>(g_gparam.omode), static_cast<unsigned>(g_gparam.interlace), static_cast<unsigned>(g_gparam.ffmode),
+                         static_cast<unsigned long long>(env.display));
         std::memcpy(getMemPtr(rdram, envAddr), &env, sizeof(env));
         setReturnS32(ctx, 0);
     }
