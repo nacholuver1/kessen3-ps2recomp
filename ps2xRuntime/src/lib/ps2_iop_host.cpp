@@ -3,11 +3,14 @@
 #include "ps2_runtime.h"
 #include "ps2_stubs.h"
 #include "Kernel/Stubs/SIF.h"
+#include "Kernel/Stubs/DiscReadAhead.h"
 #include "runtime/ps2_memory.h"
 #include "Kernel/Stubs/MemoryCard.h"
 #include "Kernel/Syscalls/Common.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -17,6 +20,8 @@
 #if !defined(_WIN32)
 #include <sys/types.h>
 #endif
+
+void ps2xCdIopReadNote(uint64_t ns) noexcept; // Stubs/CD.cpp: IOP disc read timing (diagnostics)
 
 PS2IopHostAdapter::CallScope::CallScope(PS2IopHostAdapter &owner, R5900Context *context, uint8_t *rdram)
     : m_lock(owner.m_callMutex),
@@ -333,7 +338,8 @@ uint64_t PS2IopHostAdapter::openHostFile(std::string_view path)
     {
         handle = m_nextHostFileHandle++;
     }
-    m_hostFiles.emplace(handle, HostFile{stream, size});
+    const bool discImage = hostPath == std::filesystem::path(PS2Runtime::getIoPaths().cdImage.string());
+    m_hostFiles.emplace(handle, HostFile{stream, size, hostPath, discImage});
     return handle;
 }
 
@@ -367,6 +373,39 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
     if (it == m_hostFiles.end() || !it->second.stream)
     {
         return false;
+    }
+
+    // The IOP's disc reads run on the game thread. They go through the same read-ahead as the EE's, or a slow
+    // disk stalls the game here. PS2X_CD_IOP_READAHEAD=0: read straight from the file, as before.
+    const bool discImage = it->second.discImage;
+    struct ReadTimer
+    {
+        bool on = false;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~ReadTimer()
+        {
+            if (on)
+                ps2xCdIopReadNote(static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()));
+        }
+    } readTimer{discImage};
+    if (discImage)
+    {
+        static const bool readAhead = []
+        {
+            const char *v = std::getenv("PS2X_CD_IOP_READAHEAD");
+            return !v || std::strtol(v, nullptr, 10) != 0;
+        }();
+        if (readAhead)
+        {
+            const uint64_t fileSize = it->second.size;
+            const size_t available = offset < fileSize ? static_cast<size_t>(std::min<uint64_t>(size, fileSize - offset)) : 0u;
+            // available stops at the end of the file, so anything short of it is a read error (as ferror was).
+            return available == 0u || (ps2xDiscRead(it->second.path, offset, static_cast<uint8_t *>(destination),
+                                                    available, &bytesRead) &&
+                                       bytesRead == available);
+        }
+        ps2xDiscInjectStall();
     }
 
 #if defined(_WIN32)

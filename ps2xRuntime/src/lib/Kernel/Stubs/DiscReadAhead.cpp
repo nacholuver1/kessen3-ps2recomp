@@ -68,10 +68,17 @@ namespace
     }
 
     // Open, seek, read: false if the file cannot be opened or positioned; a short read is not an error.
-    bool readDirect(const std::filesystem::path &path, uint64_t offset, uint8_t *dst, size_t count)
+    bool readDirect(const std::filesystem::path &path, uint64_t offset, uint8_t *dst, size_t count, size_t *got)
     {
         std::ifstream file(path, std::ios::binary);
-        return file.is_open() && readAt(file, offset, dst, count) >= 0;
+        if (!file.is_open())
+            return false;
+        const std::streamsize n = readAt(file, offset, dst, count);
+        if (n < 0)
+            return false;
+        if (got)
+            *got += static_cast<size_t>(n);
+        return true;
     }
 
     using Key = std::pair<size_t, uint64_t>; // file, chunk
@@ -269,7 +276,7 @@ namespace
             work.notify_one();
         }
 
-        bool read(const std::filesystem::path &path, uint64_t offset, uint8_t *dst, size_t count)
+        bool read(const std::filesystem::path &path, uint64_t offset, uint8_t *dst, size_t count, size_t *got)
         {
             std::ifstream file; // opened only if a chunk has to be read here; declared first: closed after unlocking
             std::unique_lock<std::mutex> lock(mutex);
@@ -277,7 +284,7 @@ namespace
             if (index == static_cast<size_t>(-1) || count == 0u || offset >= files[index].size)
             {
                 lock.unlock();
-                return readDirect(path, offset, dst, count);
+                return readDirect(path, offset, dst, count, got);
             }
             size_t done = 0;
             while (done < count && offset + done < files[index].size)
@@ -309,14 +316,16 @@ namespace
                 {
                     // Whatever went wrong while caching, the result is the plain read's.
                     lock.unlock();
-                    return readDirect(path, at, dst + done, count - done);
+                    return readDirect(path, at, dst + done, count - done, got);
                 }
                 chunk->used = ++tick;
                 const size_t take = std::min(count - done, chunk->data.size() - within);
                 std::memcpy(dst + done, chunk->data.data() + within, take);
                 done += take;
+                if (got)
+                    *got = done;
             }
-            follow(index, offset, count);
+            follow(index, offset, done);
             return true;
         }
     };
@@ -380,12 +389,20 @@ namespace
     }
 }
 
-bool ps2xDiscRead(const std::filesystem::path &path, uint64_t offset, uint8_t *dst, size_t count) noexcept
+void ps2xDiscInjectStall() noexcept
 {
+    injectStall();
+}
+
+bool ps2xDiscRead(const std::filesystem::path &path, uint64_t offset, uint8_t *dst, size_t count,
+                  size_t *got) noexcept
+{
+    if (got)
+        *got = 0;
     try
     {
         Cache *const c = cache();
-        return c ? c->read(path, offset, dst, count) : readDirect(path, offset, dst, count);
+        return c ? c->read(path, offset, dst, count, got) : readDirect(path, offset, dst, count, got);
     }
     catch (...)
     {

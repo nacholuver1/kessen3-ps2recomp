@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <unordered_map>
 
@@ -103,6 +104,8 @@ private:
     {
         std::FILE *stream = nullptr;
         uint64_t size = 0u;
+        std::filesystem::path path;
+        bool discImage = false;
     };
     mutable std::mutex m_hostFileMutex;
     std::unordered_map<uint64_t, HostFile> m_hostFiles;

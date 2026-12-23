@@ -46,6 +46,29 @@ void ps2xCdHostReadCounters(uint64_t out[3]) noexcept
     out[2] = g_cdReadMaxNs.exchange(0, std::memory_order_relaxed);
 }
 
+// The same for the IOP's own reads of the disc image (ps2_iop_host.cpp), counted apart.
+namespace
+{
+    std::atomic<uint64_t> g_iopReads{0}, g_iopReadNs{0}, g_iopReadMaxNs{0};
+}
+
+void ps2xCdIopReadNote(uint64_t ns) noexcept
+{
+    g_iopReads.fetch_add(1, std::memory_order_relaxed);
+    g_iopReadNs.fetch_add(ns, std::memory_order_relaxed);
+    uint64_t prev = g_iopReadMaxNs.load(std::memory_order_relaxed);
+    while (ns > prev && !g_iopReadMaxNs.compare_exchange_weak(prev, ns, std::memory_order_relaxed))
+    {
+    }
+}
+
+void ps2xCdIopReadCounters(uint64_t out[3]) noexcept
+{
+    out[0] = g_iopReads.load(std::memory_order_relaxed);
+    out[1] = g_iopReadNs.load(std::memory_order_relaxed);
+    out[2] = g_iopReadMaxNs.exchange(0, std::memory_order_relaxed);
+}
+
 namespace ps2_stubs
 {
     namespace
