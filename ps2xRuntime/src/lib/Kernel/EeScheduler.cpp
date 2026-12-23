@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <cassert>
+#include <cstddef>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -28,6 +29,50 @@ namespace
             return value != nullptr && value[0] != '\0' && value[0] != '0';
         }();
         return enabled;
+    }
+
+    // The console has one VU0: its registers are not part of an EE thread's or handler's state as this runtime's
+    // R5900Context makes them (each new context started with zeros). One register file follows the guest executor:
+    // loaded into the context about to run, saved when it returns. A game that loads a VU0 register in one thread
+    // and uses it in another needs this (Kessen III: a sine helper looped forever on a zero vf24). That the PS2
+    // kernel does not save VU0 registers per thread is not verified. PS2X_VU0_SHARED=0: per-context registers.
+    // Only the executor thread touches the file.
+    constexpr size_t kVu0StateBegin = offsetof(R5900Context, vu0_vf);
+    constexpr size_t kVu0StateSize = offsetof(R5900Context, cop0_index) - kVu0StateBegin;
+    alignas(16) unsigned char g_vu0File[kVu0StateSize];
+    bool g_vu0FileValid = false;
+
+    bool vu0Shared()
+    {
+        static const bool shared = []
+        {
+            const char *value = std::getenv("PS2X_VU0_SHARED");
+            return value == nullptr || value[0] != '0';
+        }();
+        return shared;
+    }
+
+    // The context that holds the registers right now, until it stops running. Saved by flushVu0File(), which also
+    // runs inside the scheduler calls that destroy or move the running context before they throw (makeDormant on the
+    // current thread, invokeCurrent*: the invocation vector can reallocate).
+    R5900Context *g_vu0Running = nullptr;
+
+    void loadVu0File(R5900Context &context)
+    {
+        if (!vu0Shared())
+            return;
+        if (g_vu0FileValid)
+            std::memcpy(reinterpret_cast<unsigned char *>(&context) + kVu0StateBegin, g_vu0File, kVu0StateSize);
+        g_vu0Running = &context;
+    }
+
+    void flushVu0File()
+    {
+        if (g_vu0Running == nullptr)
+            return;
+        std::memcpy(g_vu0File, reinterpret_cast<const unsigned char *>(g_vu0Running) + kVu0StateBegin, kVu0StateSize);
+        g_vu0FileValid = true;
+        g_vu0Running = nullptr;
     }
 }
 
@@ -244,6 +289,8 @@ EeScheduler::~EeScheduler()
 
 void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
 {
+    g_vu0FileValid = false;
+    g_vu0Running = nullptr;
     m_executorThread = std::this_thread::get_id();
     m_rdram = rdram;
     m_readyQueues = {};
@@ -462,17 +509,21 @@ void EeScheduler::run()
         {
             m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
             m_guestExecuting.store(true, std::memory_order_release);
+            loadVu0File(context);
             function(m_rdram, &context, &m_runtime);
+            flushVu0File();
             m_guestExecuting.store(false, std::memory_order_release);
             m_insideInterrupt = false;
         }
         catch (const EeDispatcherTransfer &)
         {
+            flushVu0File();
             m_guestExecuting.store(false, std::memory_order_release);
             m_insideInterrupt = false;
         }
         catch (...)
         {
+            g_vu0Running = nullptr;
             m_guestExecuting.store(false, std::memory_order_release);
             m_running.store(false, std::memory_order_release);
             publishSnapshot();
@@ -1356,6 +1407,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
         SET_GPR_U32(&invocation.context, 29, invocationStackTop());
     }
     invocation.sequence = ++m_invocationSequence;
+    flushVu0File();
     owner->invocations.push_back(std::move(invocation));
     publishSnapshot();
     throw EeDispatcherTransfer{};
@@ -1370,6 +1422,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     // Members run one after another and never nest, so they can all share the
     // stack for the depth the sequence starts at instead of one stack each.
     const uint32_t sharedStackTop = invocationStackTop();
+    flushVu0File();
     for (auto it = invocations.rbegin(); it != invocations.rend(); ++it)
     {
         if (getRegU32(&it->context, 29) == 0u)
@@ -1902,6 +1955,10 @@ void EeScheduler::makeDormant(GuestThread &item)
     item.resumeCompletion = {};
     item.suspendCount = 0;
     item.wakeupCount = 0;
+    if (item.id == m_currentThreadId)
+    {
+        flushVu0File();
+    }
     item.invocations.clear();
 }
 
