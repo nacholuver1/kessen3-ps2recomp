@@ -510,7 +510,18 @@ void EeScheduler::run()
             m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
             m_guestExecuting.store(true, std::memory_order_release);
             loadVu0File(context);
+            // PS2X_RETURN_TRIPWIRE (see dispatchGuestBranch): functions resumed from here don't pass through it.
+            static const bool tripwire = std::getenv("PS2X_RETURN_TRIPWIRE") != nullptr;
+            const uint32_t entryPc = context.pc;
+            const uint32_t entrySp = tripwire ? getRegU32(&context, 29) : 0u;
             function(m_rdram, &context, &m_runtime);
+            if (tripwire && context.pc != 0u && !m_runtime.hasFunction(context.pc))
+            {
+                static uint32_t lines = 0;
+                if (lines++ < 40u)
+                    std::cerr << "[tripwire:resume] entry=0x" << std::hex << entryPc << " returned_pc=0x" << context.pc
+                              << " sp_in=0x" << entrySp << " sp_out=0x" << getRegU32(&context, 29) << std::dec << std::endl;
+            }
             flushVu0File();
             m_guestExecuting.store(false, std::memory_order_release);
             m_insideInterrupt = false;

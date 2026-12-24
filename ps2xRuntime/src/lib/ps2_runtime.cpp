@@ -1673,12 +1673,28 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
 
     RecompiledFunction targetFn = lookupFunction(targetPc);
     const uint32_t entryPc = ctx->pc;
+    // Diagnostic, off unless PS2X_RETURN_TRIPWIRE is set: report a call that comes back to an address with no code,
+    // or to the right address with a different stack pointer (the first line names the function that went wrong).
+    static const bool tripwire = std::getenv("PS2X_RETURN_TRIPWIRE") != nullptr;
+    const uint32_t entrySp = tripwire ? getRegU32(ctx, 29) : 0u;
     s_checkpointFired = false;
     targetFn(rdram, ctx, this);
     if (s_checkpointFired)
     {
         return false; // preempted inside the callee: the scheduler resumes at ctx->pc
     }
+    if (tripwire && !isStopRequested() && ctx->pc != 0u)
+    {
+        const uint32_t sp = getRegU32(ctx, 29);
+        const uint32_t backPc = ctx->pc == entryPc ? fallthroughPc : ctx->pc; // as normalised below
+        const bool badPc = backPc != fallthroughPc && !hasFunction(backPc);
+        const bool badSp = backPc == fallthroughPc && sp != entrySp;
+        static std::atomic<uint32_t> lines{0};
+        if ((badPc || badSp) && lines.fetch_add(1, std::memory_order_relaxed) < 40u)
+            std::fprintf(stderr, "[tripwire:call] source=0x%x target=0x%x returned_pc=0x%x fallthrough=0x%x sp_in=0x%x sp_out=0x%x %s%s\n",
+                         sourcePc, targetPc, backPc, fallthroughPc, entrySp, sp, badPc ? "no-code" : "", badSp ? " sp-changed" : "");
+    }
+
     if (isStopRequested() || ctx->pc == 0u)
     {
         return false;
