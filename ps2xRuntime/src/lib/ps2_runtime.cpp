@@ -1610,6 +1610,14 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
     }
 }
 
+namespace
+{
+    // Set when a checkpoint tells guest code on this thread to give up the CPU, cleared before each dispatched call.
+    // A callee that left this way has not returned, whatever its pc says (a loop head or recursive entry can equal
+    // our entry pc or our return address).
+    thread_local bool s_checkpointFired = false;
+}
+
 bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                      R5900Context *ctx,
                                      uint32_t targetPc,
@@ -1626,6 +1634,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     // this charge bounds straight-line call chains that have no local loop.
     if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
     {
+        s_checkpointFired = true;
         return false;
     }
 
@@ -1664,8 +1673,12 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
 
     RecompiledFunction targetFn = lookupFunction(targetPc);
     const uint32_t entryPc = ctx->pc;
+    s_checkpointFired = false;
     targetFn(rdram, ctx, this);
-
+    if (s_checkpointFired)
+    {
+        return false; // preempted inside the callee: the scheduler resumes at ctx->pc
+    }
     if (isStopRequested() || ctx->pc == 0u)
     {
         return false;
@@ -2706,7 +2719,10 @@ bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
         if (const int64_t k = loopCyclesSetting(); k >= 0)
             cycles = static_cast<uint32_t>(k);
     }
-    return m_eeScheduler->checkpointDue(cycles);
+    const bool due = m_eeScheduler->checkpointDue(cycles);
+    if (due)
+        s_checkpointFired = true; // see dispatchGuestBranch
+    return due;
 }
 
 [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)

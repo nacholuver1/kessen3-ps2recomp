@@ -264,6 +264,67 @@ namespace
         runtime->requestStop();
     }
 
+    constexpr uint32_t K_PREEMPT_CALLER = 0x300700u;
+    constexpr uint32_t K_PREEMPT_CALLEE = 0x300710u;
+    constexpr uint32_t K_PREEMPT_RETURN = 0x300708u;
+    bool gPreemptDue = false;
+    bool gPreemptTakenAsReturn = true;
+    uint32_t gPreemptPc = 0u;
+
+    // A callee preempted at a loop head that is also its entry: it has not returned.
+    void schedulerPreemptCallee(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        for (int i = 0; i < 1000 && !gPreemptDue; ++i)
+            gPreemptDue = runtime->eeCheckpointDue(1000000u);
+        ctx->pc = K_PREEMPT_CALLEE;
+    }
+
+    void schedulerPreemptCaller(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        gPreemptTakenAsReturn = runtime->dispatchGuestBranch(rdram, ctx, K_PREEMPT_CALLEE, K_PREEMPT_CALLER,
+                                                             K_PREEMPT_RETURN, PS2Runtime::GuestBranchKind::DirectCall, "JAL");
+        gPreemptPc = ctx->pc;
+        ctx->pc = 0u;
+        runtime->requestStop();
+    }
+
+    // A calls B, B calls C, C calls B again, and the dispatch checkpoint fires on that inner call: pc is left at B's
+    // entry, which the outer A -> B dispatch must not read as "B returned".
+    constexpr uint32_t K_CHAIN_A = 0x300800u;
+    constexpr uint32_t K_CHAIN_B = 0x300810u;
+    constexpr uint32_t K_CHAIN_C = 0x300820u;
+    constexpr uint32_t K_CHAIN_A_RET = 0x300808u;
+    constexpr uint32_t K_CHAIN_B_RET = 0x300818u;
+    constexpr uint32_t K_CHAIN_C_RET = 0x300828u;
+    bool gChainDue = false;
+    bool gChainTakenAsReturn = true;
+    int gChainBEntries = 0;
+    uint32_t gChainPc = 0u;
+
+    void schedulerChainC(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        for (int i = 0; i < 1000 && !gChainDue; ++i)
+            gChainDue = runtime->eeCheckpointDue(1000000u); // the checkpoint stays pending for the next dispatch
+        runtime->dispatchGuestBranch(rdram, ctx, K_CHAIN_B, K_CHAIN_C, K_CHAIN_C_RET,
+                                     PS2Runtime::GuestBranchKind::DirectCall, "JAL");
+    }
+
+    void schedulerChainB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        ++gChainBEntries;
+        runtime->dispatchGuestBranch(rdram, ctx, K_CHAIN_C, K_CHAIN_B, K_CHAIN_B_RET,
+                                     PS2Runtime::GuestBranchKind::DirectCall, "JAL");
+    }
+
+    void schedulerChainA(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        gChainTakenAsReturn = runtime->dispatchGuestBranch(rdram, ctx, K_CHAIN_B, K_CHAIN_A, K_CHAIN_A_RET,
+                                                           PS2Runtime::GuestBranchKind::DirectCall, "JAL");
+        gChainPc = ctx->pc;
+        ctx->pc = 0u;
+        runtime->requestStop();
+    }
+
     void schedulerExitMain(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         gInvocationTrace.push_back(10);
@@ -628,6 +689,36 @@ void register_ps2_runtime_kernel_tests()
             t.Equals(semaphore->maxCount, semaParam.max_count, "max_count must be decoded from offset 0x04");
             t.Equals(semaphore->attr, semaParam.attr, "semaphore attr must be decoded from offset 0x10");
             t.Equals(semaphore->option, semaParam.option, "semaphore option must be decoded from offset 0x14");
+        });
+
+        tc.Run("a callee preempted at its own entry is not taken as returned", [](TestCase &t)
+        {
+            TestEnv env;
+            env.runtime.registerFunction(K_PREEMPT_CALLER, schedulerPreemptCaller);
+            env.runtime.registerFunction(K_PREEMPT_CALLEE, schedulerPreemptCallee);
+            env.ctx.pc = K_PREEMPT_CALLER;
+            env.runtime.eeScheduler().reset(env.rdram.data(), env.ctx);
+            env.runtime.eeScheduler().run();
+
+            t.IsTrue(gPreemptDue, "the test needs a checkpoint to fire inside the callee");
+            t.IsFalse(gPreemptTakenAsReturn, "a preempted callee must unwind the caller");
+            t.Equals(gPreemptPc, K_PREEMPT_CALLEE, "the scheduler resumes where the callee stopped");
+        });
+
+        tc.Run("a preempted recursive inner call does not return the outer call", [](TestCase &t)
+        {
+            TestEnv env;
+            env.runtime.registerFunction(K_CHAIN_A, schedulerChainA);
+            env.runtime.registerFunction(K_CHAIN_B, schedulerChainB);
+            env.runtime.registerFunction(K_CHAIN_C, schedulerChainC);
+            env.ctx.pc = K_CHAIN_A;
+            env.runtime.eeScheduler().reset(env.rdram.data(), env.ctx);
+            env.runtime.eeScheduler().run();
+
+            t.IsTrue(gChainDue, "the test needs a checkpoint before the inner call");
+            t.Equals(gChainBEntries, 1, "the checkpoint must stop the inner call before B runs again");
+            t.IsFalse(gChainTakenAsReturn, "A must unwind: B has not returned");
+            t.Equals(gChainPc, K_CHAIN_B, "the scheduler resumes at the call that was about to run");
         });
 
         tc.Run("EE scheduler selects absolute priority then FIFO", [](TestCase &t)
