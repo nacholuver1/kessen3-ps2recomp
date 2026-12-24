@@ -687,6 +687,29 @@ void register_code_generator_tests()
         t.IsTrue(generated.find("goto label_2004;") != std::string::npos, "branch to delay slot should use goto");
     });
 
+    tc.Run("a function calling itself makes a real call, not a goto", [](TestCase &t) {
+        Function func;
+        func.name = "self_call";
+        func.start = 0x1000;
+        func.end = 0x1010;
+        func.isRecompiled = true;
+        func.isStub = false;
+
+        std::vector<Instruction> instructions;
+        instructions.push_back(makeJal(0x1000, 0x1000));
+        instructions.push_back(makeNop(0x1004));
+        instructions.push_back(makeJr(0x1008, 31));
+        instructions.push_back(makeNop(0x100C));
+
+        CodeGenerator gen({}, {});
+        std::string generated = gen.generateFunction(func, instructions, false);
+        printGeneratedCode("a function calling itself makes a real call, not a goto", generated);
+
+        t.IsTrue(generated.find("dispatchGuestBranch(rdram, ctx, 0x1000u, 0x1000u, 0x1008u") != std::string::npos,
+                 "recursion should be a dispatched call with the return address as fallthrough");
+        t.IsTrue(generated.find("goto label_1000;") == std::string::npos, "recursion must not be a goto");
+    });
+
     tc.Run("control-flow analysis keeps same-function JAL target internal and promotes only the return pc", [](TestCase &t) {
         Function func;
         func.name = "same_function_call";
@@ -1831,7 +1854,7 @@ void register_code_generator_tests()
             t.IsTrue(generated.find("goto label_c010;") != std::string::npos, "Internal JAL should use goto");
         });
 
-        tc.Run("backward internal JAL stays inline and does not return to dispatcher", [](TestCase &t) {
+        tc.Run("backward JAL to the function's own start is a dispatched call", [](TestCase &t) {
             Function func;
             func.name = "jal_internal_backward";
             func.start = 0xC100;
@@ -1845,12 +1868,12 @@ void register_code_generator_tests()
 
             CodeGenerator gen({}, {});
             std::string generated = gen.generateFunction(func, {loopHead, backwardJal, delay}, false);
-            printGeneratedCode("backward internal JAL stays inline and does not return to dispatcher", generated);
+            printGeneratedCode("backward JAL to the function's own start is a dispatched call", generated);
 
             t.IsTrue(generated.find("SET_GPR_U32(ctx, 31, 0xC110u);") != std::string::npos,
                      "backward internal JAL should still set RA");
-            t.IsTrue(generated.find("goto label_c100;") != std::string::npos,
-                     "backward internal JAL should still re-enter the internal target directly");
+            t.IsTrue(generated.find("dispatchGuestBranch(rdram, ctx, 0xC100u, 0xC108u, 0xC110u") != std::string::npos,
+                     "recursion should be a dispatched call, not a goto");
             t.IsTrue(generated.find("if (runtime->shouldPreemptGuestExecution())") == std::string::npos,
                      "backward internal JAL should not expose a mid-call dispatcher return");
         });

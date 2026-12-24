@@ -338,7 +338,10 @@ namespace ps2recomp
         emitDelaySlot("    ");
 
         const uint32_t target = buildAbsoluteJumpTarget(m_branchInst.address, m_branchInst.target);
-        if (isInternalTarget(target))
+        // A function calling itself must be a real call, not a goto: with a goto, the inner jr $ra leaves this C++
+        // function with pc at the return address, and a real caller of ours that resumed at that call site takes
+        // it for the outer return, one guest frame too early.
+        if (isInternalTarget(target) && !(kind == StaticBranchKind::Call && target == m_function.start))
         {
             emitInternalTarget(target, branchPc(), "    ");
             return;
@@ -381,6 +384,8 @@ namespace ps2recomp
             m_ss << "        switch (jumpTarget) {\n";
             for (uint32_t target : sortedInternalTargets)
             {
+                if (kind == RegisterBranchKind::Call && target == m_function.start)
+                    continue; // recursion through a register: a real call too (see emitStaticJump)
                 m_ss << fmt::format("            case 0x{:X}u: goto label_{:x};\n", target, target);
             }
             m_ss << "            default: break;\n";
