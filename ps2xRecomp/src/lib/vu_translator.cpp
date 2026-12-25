@@ -317,18 +317,21 @@ namespace ps2recomp
                     uint8_t field = inst.function & 0x3;
                     std::string shuffle_pattern = fmt::format("_MM_SHUFFLE({},{},{},{})", field, field, field, field);
 
+                    // As the hardware (PCSX2 _vuCLIP): each of x, y, z against |w|, compared as integers so that no
+                    // host float mode matters; a zero or denormal w counts as the largest denormal. Flag bits from
+                    // the bottom: +x, -x, +y, -y, +z, -z; earlier results move up six bits.
                     return fmt::format(
-                        "{{ __m128 fs = ctx->vu0_vf[{}]; "
-                        "__m128 ft = _mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], {}); "
-                        "__m128 neg_ft = _mm_xor_ps(ft, _mm_castsi128_ps(_mm_set1_epi32(0x80000000))); "
-                        "__m128 gt = _mm_cmpgt_ps(fs, ft); "
-                        "__m128 lt = _mm_cmplt_ps(fs, neg_ft); "
-                        "uint32_t gt_mask = (uint32_t)_mm_movemask_ps(gt); "
-                        "uint32_t lt_mask = (uint32_t)_mm_movemask_ps(lt); "
-                        "uint32_t flags = ((lt_mask & 0x1) << 0) | ((gt_mask & 0x1) << 1) | "
-                        "((lt_mask & 0x2) << 1) | ((gt_mask & 0x2) << 2) | "
-                        "((lt_mask & 0x4) << 2) | ((gt_mask & 0x4) << 3); "
-                        "ctx->vu0_clip_flags = ((ctx->vu0_clip_flags << 6) | (flags & 0x3F)) & 0xFFFFFF; }}",
+                        "{{ __m128i fs = _mm_castps_si128(ctx->vu0_vf[{}]); "
+                        "__m128i w = _mm_castps_si128(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], {})); "
+                        "__m128i tiny = _mm_cmpeq_epi32(_mm_and_si128(w, _mm_set1_epi32(0x7F800000)), _mm_setzero_si128()); "
+                        "__m128i limit = _mm_or_si128(_mm_andnot_si128(tiny, _mm_and_si128(w, _mm_set1_epi32(0x7FFFFFFF))), "
+                        "_mm_and_si128(tiny, _mm_set1_epi32(0x007FFFFF))); "
+                        "uint32_t above = (uint32_t)_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(fs, limit))); "
+                        "uint32_t below = (uint32_t)_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32("
+                        "_mm_xor_si128(fs, _mm_set1_epi32(static_cast<int>(0x80000000u))), limit))); "
+                        "uint32_t flags = (above & 0x1) | ((below & 0x1) << 1) | ((above & 0x2) << 1) | "
+                        "((below & 0x2) << 2) | ((above & 0x4) << 2) | ((below & 0x4) << 3); "
+                        "ctx->vu0_clip_flags = ((ctx->vu0_clip_flags << 6) | flags) & 0xFFFFFF; }}",
                         inst.rd, inst.rt, inst.rt, shuffle_pattern);
                 }
                 case VU0_S2_VNOP:

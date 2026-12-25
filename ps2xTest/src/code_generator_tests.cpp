@@ -1666,6 +1666,22 @@ void register_code_generator_tests()
             t.IsTrue(gen.translateInstruction(macro(special2(0xE, 3, 2, 0x1F))).find("vu0_mac_flags") == std::string::npos, "VCLIP sets no MAC flags");
         });
 
+        tc.Run("VU0 VCLIP compares with |w| and puts +x in bit 0", [](TestCase &t) {
+            CodeGenerator gen({}, {});
+            Instruction inst{};
+            inst.opcode = OPCODE_COP2;
+            inst.rs = 0x1E;
+            inst.rt = 3;
+            inst.rd = 2;
+            inst.sa = 0x1F >> 2;
+            inst.function = 0x3C | (0x1F & 3);
+            inst.raw = (0x12u << 26) | (inst.rs << 21) | (inst.rt << 16) | (inst.rd << 11) | (inst.sa << 6) | inst.function;
+            const std::string code = gen.translateInstruction(inst);
+            t.IsTrue(code.find("0x7FFFFFFF") != std::string::npos, "the sign of w is dropped");
+            t.IsTrue(code.find("0x007FFFFF") != std::string::npos, "a zero or denormal w is the largest denormal");
+            t.IsTrue(code.find("(above & 0x1) | ((below & 0x1) << 1)") != std::string::npos, "+x is bit 0, -x bit 1");
+        });
+
         tc.Run("VU0 OPMULA and OPMSUB use cross-product lane permutations", [](TestCase &t) {
             Instruction inst{};
             inst.rt = 7;
