@@ -29,7 +29,7 @@ extern "C"
 static std::atomic<uint64_t> g_mpegPictures{0};
 uint64_t ps2MpegPictureCount() { return g_mpegPictures.load(std::memory_order_relaxed); }
 // The last picture handed to the game: (CD stream generation << 32) | its number in display order from the
-// stream's first picture (from its PTS at 30 fps when known, else the count served). A host drawing its own
+// stream's first picture (from its PTS at 29.97 fps when known, else the count served). A host drawing its own
 // copy of a movie (an upscaled one) picks the matching frame by it. Declared by its users:
 //   uint64_t ps2MpegLastPicture();
 static std::atomic<uint64_t> g_mpegLastPicture{0};
@@ -2946,7 +2946,7 @@ namespace ps2_stubs
                     }
                     uint64_t number = frameCount;
                     if (frame.pts90k >= 0 && s_firstPts >= 0 && frame.pts90k >= s_firstPts)
-                        number = static_cast<uint64_t>((frame.pts90k - s_firstPts + 1500) / 3000);
+                        number = static_cast<uint64_t>((frame.pts90k - s_firstPts + 1501) / 3003); // 29.97 pictures/s
                     g_mpegLastPicture.store((generation << 32) | (number & 0xFFFFFFFFull), std::memory_order_relaxed);
                     g_mpegPictureHeight.store(static_cast<uint32_t>(frame.height), std::memory_order_relaxed);
                 }
