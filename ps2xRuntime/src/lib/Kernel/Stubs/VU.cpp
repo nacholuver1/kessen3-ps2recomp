@@ -17,6 +17,16 @@ namespace ps2_stubs
             return true;
         }
 
+        // The VU's order of two floats (vmax/vmini): sign and magnitude as integers. PS2 floats have no
+        // infinity or NaN, so 0x7FFFFFFF is simply the largest number; a host compare would call it
+        // unordered and let it through a clamp.
+        int32_t vuOrderKey(float f)
+        {
+            int32_t bits;
+            std::memcpy(&bits, &f, sizeof(bits));
+            return bits < 0 ? ~(bits & 0x7FFFFFFF) : bits;
+        }
+
         bool writeVuVec4f(uint8_t *rdram, uint32_t addr, const float (&in)[4])
         {
             uint8_t *ptr = getMemPtr(rdram, addr);
@@ -299,8 +309,8 @@ namespace ps2_stubs
             for (int i = 0; i < 4; ++i)
             {
                 float v = src[i];
-                v = (v < lo) ? lo : v;
-                v = (v > hi) ? hi : v;
+                v = (vuOrderKey(v) < vuOrderKey(lo)) ? lo : v;
+                v = (vuOrderKey(v) > vuOrderKey(hi)) ? hi : v;
                 out[i] = v;
             }
             (void)writeVuVec4f(rdram, dstAddr, out);

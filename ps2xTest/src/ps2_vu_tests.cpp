@@ -168,6 +168,24 @@ void register_ps2_vu_tests()
             t.IsTrue(nearlyEqual(out[1], 10.0f) && nearlyEqual(out[2], 10.0f), "ClampVector should clamp above hi");
         });
 
+        // PS2 floats have no infinity or NaN: 0x7FFFFFFF is the largest number and must clamp like one.
+        // Kessen III's figure fog overflows to it in close-ups (drawn as flat fog colour when it passed through).
+        tc.Run("ClampVector_ps2_order", [](TestCase &t)
+        {
+            VuEnv env;
+            const uint32_t src[4] = {0x7FFFFFFFu, 0xFFFFFFFFu, 0x7F800000u, 0x42C80000u}; // +max, -max, +2^128, 100
+            std::memcpy(getMemPtr(env.rdram.data(), kA), src, sizeof(src));
+            env.ctx.f[12] = 0.0f;
+            env.ctx.f[13] = 255.0f;
+            SET_GPR_U32(&env.ctx, 4, kDst);
+            SET_GPR_U32(&env.ctx, 5, kA);
+            ps2_stubs::sceVu0ClampVector(env.rdram.data(), &env.ctx, &env.runtime);
+            float out[4]{};
+            readVec4f(env, kDst, out);
+            t.IsTrue(out[0] == 255.0f && out[1] == 0.0f && out[2] == 255.0f && out[3] == 100.0f,
+                     "ClampVector should order values as the PS2 does");
+        });
+
         tc.Run("DivVector_reciprocal", [](TestCase &t)
         {
             VuEnv env;
