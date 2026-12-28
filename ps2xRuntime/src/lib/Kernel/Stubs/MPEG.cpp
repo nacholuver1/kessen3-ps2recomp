@@ -1976,8 +1976,10 @@ namespace ps2_stubs
                         const uint8_t *src = nullptr;
                         if (srcX < width && y < height)
                         {
+                            // The last row of the disc's movies is off (a thin line under the picture): the row above.
+                            const uint32_t srcY = (y + 1u == height && y > 0u) ? y - 1u : y;
                             src = frame.rgba.data() +
-                                  (static_cast<size_t>(y) * static_cast<size_t>(width) + srcX) * 4u;
+                                  (static_cast<size_t>(srcY) * static_cast<size_t>(width) + srcX) * 4u;
                         }
 
                         if (src)
