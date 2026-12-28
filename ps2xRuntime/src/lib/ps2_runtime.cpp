@@ -2876,6 +2876,16 @@ void ps2SetPresentSeqSource(uint64_t (*source)()) { g_presentSeqSource = source;
 static bool g_hostReadsMouse = false;
 void ps2SetHostReadsMouse(bool reads) { g_hostReadsMouse = reads; }
 
+// The host may wrap the draw of the game picture (a shader of its own): begin gets the frame texture's size and the
+// source (texture pixels) and destination (screen) rectangles as x, y, w, h; end follows the draw. Window thread.
+static void (*g_presentDrawBegin)(int texW, int texH, const float *src4, const float *dst4) = nullptr;
+static void (*g_presentDrawEnd)() = nullptr;
+void ps2SetPresentDrawHooks(void (*begin)(int, int, const float *, const float *), void (*end)())
+{
+    g_presentDrawBegin = begin;
+    g_presentDrawEnd = end;
+}
+
 void PS2Runtime::run()
 {
     m_stopRequested.store(false, std::memory_order_relaxed);
@@ -3080,7 +3090,15 @@ void PS2Runtime::run()
             (screenHeight - dstHeight) * 0.5f,
             dstWidth,
             dstHeight};
+        if (g_presentDrawBegin)
+        {
+            const float src4[4] = {srcRect.x, srcRect.y, srcRect.width, srcRect.height};
+            const float dst4[4] = {dstRect.x, dstRect.y, dstRect.width, dstRect.height};
+            g_presentDrawBegin(frameTex.width, frameTex.height, src4, dst4);
+        }
         DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+        if (g_presentDrawEnd)
+            g_presentDrawEnd();
         {
             // PS2X_PRESENT_GEOM_LOG=1: window/picture geometry once a second (diagnostic).
             static const bool geomLog = std::getenv("PS2X_PRESENT_GEOM_LOG") != nullptr;
