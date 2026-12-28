@@ -913,24 +913,48 @@ static inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
 #define FPU_FLOOR_W_S(a) ((int32_t)floorf((float)(a)))
 #define FPU_CVT_S_W(a) ((float)(int32_t)(a))
 #define FPU_CVT_S_L(a) ((float)(int64_t)(a))
-#define FPU_CVT_W_S(a) ((int32_t)nearbyintf((float)(a)))
+// CVT.W.S on the PS2 always truncates and saturates (PCSX2 FPU.cpp CVT_W); there is no rounding mode to
+// pick. Rounding to nearest hid Kessen III's own soldiers: a map cell came out one too high.
+inline int32_t ps2FpuCvtW(float a)
+{
+    uint32_t b;
+    std::memcpy(&b, &a, sizeof(b));
+    if ((b & 0x7F800000u) <= 0x4E800000u) // magnitude below 2^31
+        return _mm_cvttss_si32(_mm_set_ss(a));
+    return (b >> 31) ? INT32_MIN : INT32_MAX;
+}
+#define FPU_CVT_W_S(a) ps2FpuCvtW((float)(a))
 #define FPU_CVT_L_S(a) ((int64_t)(float)(a))
 #define FPU_C_F_S(a, b) (0)
 #define FPU_C_UN_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_EQ_S(a, b) ((float)(a) == (float)(b))
-#define FPU_C_UEQ_S(a, b) ((float)(a) == (float)(b) || isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_OLT_S(a, b) ((float)(a) < (float)(b))
-#define FPU_C_ULT_S(a, b) ((float)(a) < (float)(b) || isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_OLE_S(a, b) ((float)(a) <= (float)(b))
-#define FPU_C_ULE_S(a, b) ((float)(a) <= (float)(b) || isnan((float)(a)) || isnan((float)(b)))
+// C.EQ / C.LT / C.LE read their operands as PCSX2 does (FPU.cpp fpuDouble): exponent 255 is a large number
+// (here the largest finite, sign kept), not infinity or NaN, so nothing is unordered; a denormal is zero.
+static inline float ps2FpuCmpOperand(float a)
+{
+    uint32_t b;
+    std::memcpy(&b, &a, sizeof(b));
+    const uint32_t exponent = b & 0x7F800000u;
+    if (exponent - 0x00800000u < 0x7F000000u) // exponent 1..254: unchanged
+        return a;
+    b = exponent ? (b & 0x80000000u) | 0x7F7FFFFFu : b & 0x80000000u;
+    std::memcpy(&a, &b, sizeof(a));
+    return a;
+}
+#define FPU_CMP_(a, op, b) (ps2FpuCmpOperand((float)(a)) op ps2FpuCmpOperand((float)(b)))
+#define FPU_C_EQ_S(a, b) FPU_CMP_(a, ==, b)
+#define FPU_C_UEQ_S(a, b) FPU_CMP_(a, ==, b)
+#define FPU_C_OLT_S(a, b) FPU_CMP_(a, <, b)
+#define FPU_C_ULT_S(a, b) FPU_CMP_(a, <, b)
+#define FPU_C_OLE_S(a, b) FPU_CMP_(a, <=, b)
+#define FPU_C_ULE_S(a, b) FPU_CMP_(a, <=, b)
 #define FPU_C_SF_S(a, b) (0)
 #define FPU_C_NGLE_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_SEQ_S(a, b) ((float)(a) == (float)(b))
-#define FPU_C_NGL_S(a, b) ((float)(a) == (float)(b) || isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_LT_S(a, b) ((float)(a) < (float)(b))
-#define FPU_C_NGE_S(a, b) ((float)(a) < (float)(b) || isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_LE_S(a, b) ((float)(a) <= (float)(b))
-#define FPU_C_NGT_S(a, b) ((float)(a) <= (float)(b) || isnan((float)(a)) || isnan((float)(b)))
+#define FPU_C_SEQ_S(a, b) FPU_CMP_(a, ==, b)
+#define FPU_C_NGL_S(a, b) FPU_CMP_(a, ==, b)
+#define FPU_C_LT_S(a, b) FPU_CMP_(a, <, b)
+#define FPU_C_NGE_S(a, b) FPU_CMP_(a, <, b)
+#define FPU_C_LE_S(a, b) FPU_CMP_(a, <=, b)
+#define FPU_C_NGT_S(a, b) FPU_CMP_(a, <=, b)
 
 // QFSRV: Quadword Funnel Shift Right Variable
 // Concatenates rs || rt (256 bits) and right-shifts by SA bits, taking lower 128 bits.

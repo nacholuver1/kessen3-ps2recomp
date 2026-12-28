@@ -186,6 +186,46 @@ void register_ps2_vu_tests()
                      "ClampVector should order values as the PS2 does");
         });
 
+        // CVT.W.S truncates on the PS2 and saturates what does not fit (no infinity or NaN there).
+        tc.Run("CvtW_truncates_and_saturates", [](TestCase &t)
+        {
+            const uint32_t in[8] = {0x41A5C18Au /* 20.72 */, 0x423E1E35u /* 47.53 */, 0x3FC00000u /* 1.5 */,
+                                    0xBFC00000u /* -1.5 */, 0x4F000000u, 0x7FFFFFFFu, 0xCF000000u, 0xFFFFFFFFu};
+            const int32_t want[8] = {20, 47, 1, -1, INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN};
+            bool ok = true;
+            for (int i = 0; i < 8; ++i)
+            {
+                float f;
+                std::memcpy(&f, &in[i], sizeof(f));
+                ok = ok && FPU_CVT_W_S(f) == want[i];
+            }
+            t.IsTrue(ok, "CVT.W.S should truncate and saturate");
+        });
+
+        // C.EQ / C.LT / C.LE read their operands as the PS2 does (PCSX2 FPU.cpp fpuDouble): exponent 255 is a
+        // large number, not infinity or NaN, and a denormal is zero.
+        tc.Run("FpuCompare_reads_operands_as_ps2", [](TestCase &t)
+        {
+            const auto f = [](uint32_t bits)
+            {
+                float v;
+                std::memcpy(&v, &bits, sizeof(v));
+                return v;
+            };
+            const float big = f(0x7FFFFFFFu), negBig = f(0xFFFFFFFFu), tiny = f(1u), negTiny = f(0x80000001u);
+
+            t.IsTrue(FPU_C_OLT_S(1000.0f, big) && FPU_C_LT_S(1000.0f, big) && !FPU_C_OLE_S(big, 1000.0f),
+                     "0x7FFFFFFF should be above 1000");
+            t.IsTrue(FPU_C_OLT_S(negBig, -1000.0f) && FPU_C_OLE_S(negBig, -1000.0f), "0xFFFFFFFF should be below -1000");
+            t.IsTrue(FPU_C_EQ_S(f(0x7F800000u), big) && FPU_C_EQ_S(big, f(0x7F7FFFFFu)), "exponent 255 should clamp");
+            t.IsTrue(FPU_C_EQ_S(tiny, 0.0f) && FPU_C_EQ_S(negTiny, 0.0f) && !FPU_C_OLT_S(0.0f, tiny),
+                     "a denormal should equal zero");
+            t.IsTrue(FPU_C_OLT_S(1.0f, 2.0f) && !FPU_C_OLT_S(2.0f, 1.0f) && FPU_C_EQ_S(1.5f, 1.5f) &&
+                         FPU_C_OLE_S(1.5f, 1.5f) && FPU_C_OLT_S(-3.0f, -2.0f) && FPU_C_EQ_S(0.0f, -0.0f) &&
+                         FPU_C_OLT_S(1e38f, f(0x7F7FFFFFu)) && FPU_C_OLT_S(0.0f, f(0x00800000u)),
+                     "ordinary pairs should be unchanged");
+        });
+
         tc.Run("DivVector_reciprocal", [](TestCase &t)
         {
             VuEnv env;
