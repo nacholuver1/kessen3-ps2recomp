@@ -300,6 +300,8 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     m_alarms.clear();
     m_intcHandlers.clear();
     m_dmacHandlers.clear();
+    // loadELF() starts the stack area afresh, so no stack from before a reset may be handed out again.
+    m_invocationStackTops.clear();
     m_nextThreadId = kFirstThreadId;
     m_nextInvocationThreadId = -1;
     m_nextSemaphoreId = 1;
@@ -1478,12 +1480,53 @@ uint32_t EeScheduler::invocationStackTop()
         return existing->second;
     }
     constexpr uint32_t kInvocationStackSize = 0x4000u;
+
+    // The area is small (Kessen III: 24 stacks) and a game may create a thread per movie, so the stacks of ended
+    // threads are handed out again. makeDormant files them under owner 0, which no thread has, so a reissued thread
+    // id cannot pick up its predecessor's stack unchecked. One is skipped while a surviving context still points
+    // into it: a thread started without a stack of its own inherits its caller's stack pointer.
+    const auto inUse = [this, kInvocationStackSize](uint32_t stackTop)
+    {
+        // reserveAsyncCallbackStack returns the reservation's end less 16 bytes.
+        const uint32_t base = stackTop + 0x10u - kInvocationStackSize;
+        const auto pointsInside = [base, kInvocationStackSize](const R5900Context &context)
+        {
+            // Compare the RAM offsets: the same stack can be written through the cached or uncached aliases.
+            return (getRegU32(&context, 29) & PS2_RAM_MASK) - (base & PS2_RAM_MASK) < kInvocationStackSize;
+        };
+        const auto invocationInside = [&pointsInside](const GuestInvocation &invocation)
+        {
+            return pointsInside(invocation.context);
+        };
+        for (const auto &[id, item] : m_threads)
+        {
+            if ((item.status != EeThreadStatus::Dormant && pointsInside(item.context)) ||
+                std::any_of(item.invocations.begin(), item.invocations.end(), invocationInside))
+            {
+                return true;
+            }
+        }
+        return std::any_of(m_pendingInvocations.begin(), m_pendingInvocations.end(), invocationInside);
+    };
+    for (auto it = m_invocationStackTops.begin(); it != m_invocationStackTops.end(); ++it)
+    {
+        if ((it->first >> 32u) == 0u && !inUse(it->second))
+        {
+            auto slot = m_invocationStackTops.extract(it);
+            slot.key() = key;
+            return m_invocationStackTops.insert(std::move(slot)).position->second;
+        }
+    }
+
     const uint32_t top = m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
     if (top == 0u)
     {
         throw std::runtime_error("EE invocation stack space exhausted");
     }
     m_invocationStackTops.emplace(key, top);
+    // One line per new stack, so at most a few dozen a session: a player's log shows how close it came.
+    std::cerr << "[ee-stack] reserved #" << m_invocationStackTops.size() << " thread=" << owner->id << " entry=0x"
+              << std::hex << owner->entry << std::dec << " depth=" << depth << std::endl;
     return top;
 }
 
@@ -1971,6 +2014,22 @@ void EeScheduler::makeDormant(GuestThread &item)
         flushVu0File();
     }
     item.invocations.clear();
+
+    // Its invocation stacks no longer have an owner (see invocationStackTop). Owner 0, the top as the unique key.
+    std::vector<uint64_t> owned;
+    for (const auto &[key, top] : m_invocationStackTops)
+    {
+        if ((key >> 32u) == static_cast<uint32_t>(item.id))
+        {
+            owned.push_back(key);
+        }
+    }
+    for (const uint64_t key : owned)
+    {
+        auto slot = m_invocationStackTops.extract(key);
+        slot.key() = slot.mapped();
+        m_invocationStackTops.insert(std::move(slot));
+    }
 }
 
 void EeScheduler::removeFromWaitObject(GuestThread &item)
